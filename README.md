@@ -1,69 +1,339 @@
-# Lancit_Frontend
+<div align="center">
 
-This template should help get you started developing with Vue 3 in Vite.
+# Lancit
 
-## Recommended IDE Setup
+**의뢰부터 계약, 일정, 포트폴리오까지 한곳에서**
 
-[VS Code](https://code.visualstudio.com/) + [Vue (Official)](https://marketplace.visualstudio.com/items?itemName=Vue.volar) (and disable Vetur).
+프리랜서와 회사가 **공고 · 제안 → 계약 협상 · 전자서명 → 일정 관리 → 포트폴리오 축적**을<br>
+하나의 흐름으로 처리하는 웹 플랫폼
 
-## Recommended Browser Setup
+[Backend](https://github.com/jaann20914-eng/Lancit_Backend) · [Frontend](https://github.com/jaann20914-eng/Lancit_Frontend)
 
-- Chromium-based browsers (Chrome, Edge, Brave, etc.):
-  - [Vue.js devtools](https://chromewebstore.google.com/detail/vuejs-devtools/nhdogjmejiglipccpnnnanhbledajbpd)
-  - [Turn on Custom Object Formatter in Chrome DevTools](http://bit.ly/object-formatters)
-- Firefox:
-  - [Vue.js devtools](https://addons.mozilla.org/en-US/firefox/addon/vue-js-devtools/)
-  - [Turn on Custom Object Formatter in Firefox DevTools](https://fxdx.dev/firefox-devtools-custom-object-formatters/)
+<img src="docs/readme/screens_main.png" alt="Lancit 대표 화면 — 프리랜서 대시보드, 계약방(컨펌 파일 · 채팅)" width="900">
 
-## Customize configuration
+</div>
 
-See [Vite Configuration Reference](https://vite.dev/config/).
+<br>
 
-## Project Setup
+## 0. 담당 파트 — 팀장 · 백엔드
 
-```sh
-npm install
+> 백엔드 아키텍처와 DB 모델링(테이블 34개)을 잡고, **인증 · 계약 · 채팅 · 알림 · 파일** 도메인과 공통 인프라를 맡았습니다.<br>
+> Java 21 · Spring Boot 4 · Spring Security · MyBatis · STOMP · Redis · GCS
+
+| 기능 | 한 일 |
+| :--- | :--- |
+| **인증 · 회원** | JWT 발급과 필터, 이메일 인증 코드(가입 · 비밀번호 재설정 용도 분리), 회사 사업자번호를 가입 시 서버에서 한 번 더 검증 |
+| **계약 상태머신** | 협의 → 서명 → 최종 승인 → 진행 → 완료 흐름을 상태값으로 정의하고, 상태 검증을 `ContractValidator` 한 곳에 모음 |
+| **전자서명 · PDF** | 서명 이미지를 계약서에 합쳐 Thymeleaf → PDF로 만들고, 만든 PDF를 기존 파일 업로드 경로로 그대로 저장 |
+| **채팅 · 알림** | 계약방 단위 STOMP 채팅(텍스트 · 파일, 수정 · 삭제, 커서 페이지네이션), 계약 상태 변경 · 제안 · 파일 알림 실시간 전송 |
+| **파일 수명주기** | GCS 비공개 버킷 + Signed URL, 임시 업로드 → 확정, 커밋 이후 삭제 · 실패 시 재시도 큐 |
+| **공통 인프라** | AOP 인가(`@ContractGuard` · `@OwnerCheck` · `@ParticipantCheck`), 공통 응답 · 예외 처리, Redis · STOMP · Swagger 설정 |
+
+자세한 내용은 [3.4 계약 협상 · 전자서명](#34-계약-협상--전자서명)과 [4. 핵심 기술](#4-핵심-기술--차별점)에 있습니다.
+
+<br>
+
+## 1. 프로젝트 소개
+
+**Lancit**은 프리랜서와 회사가 일을 찾고, 계약하고, 진행하는 과정을 한 서비스 안에서 이어 주는 플랫폼입니다.
+
+회사는 공고를 올리거나 인재를 찾아 **직접 제안**하고, 프리랜서는 공고에 **지원**합니다.<br>
+매칭이 되면 계약방이 열리고, 두 사람은 **채팅으로 조건을 맞추며 계약서를 주고받아 서명**합니다.<br>
+계약이 진행되면 결과물은 **컨펌 파일**로 올리고, 일정은 캘린더에, 끝난 프로젝트는 포트폴리오에 쌓입니다.
+
+| 항목 | 내용 |
+| :--- | :--- |
+| 기간 | 2026.05.15 ~ 2026.06.25 (6주) |
+| 인원 | 2명 (백엔드 · 프론트엔드 함께 개발) |
+| 사용자 | 프리랜서, 회사 |
+
+<br>
+
+---
+
+## 2. 기획 배경
+
+### 문제
+
+> 프리랜서의 일은 **도구가 흩어져 있는 것**이 가장 큰 문제입니다.
+
+- **의뢰가 흩어져 있습니다.**<br>
+  메신저 · 이메일 · 문서에 나뉘어 있어 처음 요청한 내용을 다시 찾기 어렵습니다.
+- **협의 과정이 남지 않습니다.**<br>
+  금액 · 기간 · 범위를 주고받은 기록은 사라지고, 최종 파일만 남습니다.
+- **일정과 계약을 따로 관리합니다.**<br>
+  계약 기간과 실제 작업 일정을 각자 다른 곳에 적습니다.
+- **지원할 때마다 포트폴리오를 다시 정리합니다.**
+- **상대 회사가 실제 사업자인지 확인하기 어렵습니다.**
+
+### Lancit의 접근
+
+> 흩어진 단계를 **하나의 계약 상태 흐름**으로 묶습니다.
+
+```text
+공고 지원 · 직접 제안 → 계약방 생성 → 계약서 작성 · 서명(협의) → 최종 승인 → 진행(컨펌 파일 · 채팅) → 완료 → 포트폴리오
 ```
 
-### Compile and Hot-Reload for Development
+| 목표 | 방법 |
+| :--- | :--- |
+| **한곳에서 협의** | 계약마다 채팅방이 열리고, 계약서 · 결과물 · 대화가 같은 화면에 남음 |
+| **순서 있는 계약** | 회사 작성 → 프리랜서 입력 · 서명 → 회사 최종 승인 순서를 서버가 강제 |
+| **일정 연결** | 캘린더에 계약 · 작업 일정을 등록하고, 문장으로 쓰면 AI가 항목을 채움 |
+| **포트폴리오 재사용** | 프로필 카드와 프로젝트를 한 번 정리해 두고, 지원할 때 골라서 제출 |
+| **신뢰** | 회사 가입 시 사업자번호 진위 확인, 외부 공고는 출처와 함께 표시 |
 
-```sh
-npm run dev
+### 타깃 사용자
+
+- 여러 회사와 동시에 일하며 **계약과 일정을 한곳에서 관리하고 싶은** 프리랜서
+- 공고를 올리고 **지원자 · 계약 진행 상황을 한 화면에서 보고 싶은** 회사
+
+<br>
+
+---
+
+## 3. 주요 기능
+
+> 모든 화면은 로컬에서 백엔드와 프론트엔드를 실제로 실행해, 회원가입한 계정으로 공고 지원 · 제안 · 계약 · 서명 과정을 직접 진행하며 캡처했습니다. 회사 · 사람 이름과 외부 공고는 예시 데이터입니다.
+
+### 3.1 회원가입 · 로그인
+
+- 프리랜서와 회사로 나눠 가입하고, 이메일 인증 코드를 거칩니다.
+- 회사는 사업자번호 진위 확인을 받을 수 있고, 확인 결과는 저장되어 제안 화면 등에 인증 배지로 표시됩니다.
+
+<p align="center">
+  <img src="docs/readme/screens_auth.png" alt="로그인, 회사 회원가입" width="620">
+</p>
+
+<br>
+
+### 3.2 공고 · 지원
+
+- 프리랜서는 공고를 찾아 찜하고 지원합니다. 지원할 때 **프로필 카드와 보여 줄 프로젝트를 골라** 제출합니다.
+- 회사는 지원자별로 **지원 시점의 프로필 · 프로젝트**를 열람하고 수락 · 거절합니다. 지원 후 포트폴리오를 고쳐도 회사에는 제출 당시 내용이 보입니다.
+
+<p align="center">
+  <img src="docs/readme/screens_recruit.png" alt="공고 찾기, 지원하기, 회사의 지원자 상세" width="900">
+</p>
+
+<br>
+
+### 3.3 인재 찾기 · 직접 제안
+
+- 회사는 공개된 프리랜서 프로필을 직종별로 찾아보고 찜하거나, 자기 공고를 골라 **직접 제안**합니다.
+- 프리랜서는 받은 제안을 확인하고 수락 · 거절합니다.
+
+<p align="center">
+  <img src="docs/readme/screens_proposal.png" alt="인재 찾기, 제안할 공고 선택, 받은 제안" width="900">
+</p>
+
+<br>
+
+### 3.4 계약 협상 · 전자서명
+
+- 매칭되면 계약방이 열립니다. 회사가 계약서를 쓰고 서명해 보내면, 프리랜서가 자기 정보를 채우고 서명해 돌려보냅니다.
+- 서명은 직접 그리거나 이미지로 올리고, 회사가 **최종 승인**하면 계약이 **진행중**으로 바뀌며 PDF가 만들어집니다.
+- 각 단계에서 할 수 있는 일(작성 · 서명 · 승인)은 서버가 계약 상태와 당사자를 확인한 뒤에만 허용합니다.
+
+<p align="center">
+  <img src="docs/readme/flow_contract.png" alt="계약서 작성, 전자서명, 프리랜서 입력 · 서명, 최종 승인, 진행중" width="900">
+</p>
+
+<br>
+
+### 3.5 계약방 — 채팅 · 컨펌 파일
+
+- 계약방 오른쪽은 실시간 채팅입니다. 텍스트와 파일을 보내고, 내가 보낸 메시지는 수정 · 삭제할 수 있습니다.
+- 왼쪽 **컨펌 파일 목록**에 결과물을 날짜별로 올리고, 상대에게 알림이 갑니다.
+
+<p align="center">
+  <img src="docs/readme/screens_chat.png" alt="계약방 — 컨펌 파일 목록과 채팅" width="760">
+</p>
+
+<br>
+
+### 3.6 캘린더 · AI 일정 입력
+
+- 일정을 카테고리별 색으로 월 · 주 · 일 단위로 보고, 공휴일이 함께 표시됩니다.
+- 일정을 문장으로 쓰면 AI(Gemini)가 제목 · 기간 · 금액 · 고객사를 뽑아 **입력칸을 채우고, 사용자가 확인한 뒤** 저장합니다.
+
+<p align="center">
+  <img src="docs/readme/screens_calendar.png" alt="월간 캘린더, 일정 등록 AI 입력" width="900">
+</p>
+
+<br>
+
+### 3.7 외부 공고 추천
+
+- 서울시 일자리 공공 데이터에서 공고를 모아, 프리랜서에게 맞는 정도를 **매우 추천 · 추천 · 검토 가능**으로 나눠 보여 줍니다.
+- 추천 분류는 공고를 모을 때 직종별로 미리 계산해 저장해 두고, 화면은 DB만 읽습니다.
+
+<p align="center">
+  <img src="docs/readme/screens_external.png" alt="외부 공고 목록과 상세" width="900">
+</p>
+
+<br>
+
+### 3.8 포트폴리오 · 대시보드
+
+- 포트폴리오는 대표 프로필 카드와 프로젝트 목록으로 나뉘고, 공개 여부를 각각 정합니다.
+- 대시보드는 진행 중인 계약, 받은 제안 · 지원서, 활성 공고를 역할별로 한눈에 보여 줍니다.
+
+<p align="center">
+  <img src="docs/readme/screens_portfolio.png" alt="포트폴리오" width="760">
+</p>
+
+<p align="center">
+  <img src="docs/readme/screens_dashboard.png" alt="프리랜서 대시보드, 회사 대시보드" width="900">
+</p>
+
+<br>
+
+---
+
+## 4. 핵심 기술 · 차별점
+
+### 4.1 계약을 상태머신으로 (백엔드)
+
+```text
+PROPOSAL → WAITING → NEGOTIATING_A(회사 작성) → NEGOTIATING_B(프리랜서 작성) → IN_PROGRESS → COMPLETED_PENDING → COMPLETED
+                                                                                └──────────── CANCELLED (취소 요청 → 상대 확정)
 ```
 
-### Compile and Minify for Production
+- 계약서를 보관만 하는 것이 아니라 **조건을 주고받는 과정**을 상태로 나눴습니다.
+- "이 상태에서만 가능한 일"을 `validateNegotiatingA()` 처럼 이름으로 드러내는 검증기를 따로 두고, 모든 계약 API가 **조회 → 당사자 확인 → 상태 확인 → 실행** 같은 모양을 갖게 했습니다.
+- 계약 취소는 한쪽이 바로 끝내지 않고, 요청을 남긴 뒤 상대가 확정하는 2단계입니다.
+- 종료일이 지난 계약은 매일 자정 스케줄러가 완료 대기로 넘깁니다.
 
-```sh
-npm run build
-```
+### 4.2 인가를 AOP로 분리 (백엔드)
 
-### Run Unit Tests with [Vitest](https://vitest.dev/)
+| 어노테이션 | 하는 일 |
+| :--- | :--- |
+| `@ParticipantCheck` | 요청한 사람이 이 계약 · 채팅방의 당사자인지 확인 |
+| `@OwnerCheck` | 리소스 주인인지 확인 |
+| `@ContractGuard` | 진행 중인 계약이 있으면 회원 탈퇴를 막음 |
 
-```sh
-npm run test:unit
-```
+- 계약 · 파일 서비스 메서드에 어노테이션만 붙이면 당사자 검증이 끝나, 서비스 코드는 자기 일만 합니다.
+- "계약 이행 중에는 탈퇴할 수 없다"는 업무 규칙을 `@ContractGuard` 하나로 표현했습니다.
 
-### Run End-to-End Tests with [Playwright](https://playwright.dev)
+### 4.3 파일 — 비공개 버킷과 수명주기 (백엔드)
 
-```sh
-# Install browsers for the first run
-npx playwright install
+- GCS 버킷을 공개하지 않고, 모든 파일은 **만료되는 Signed URL**로만 엽니다. 유출됐을 때의 피해 크기에 따라 만료 시간을 나눴습니다.
 
-# When testing on CI, must build the project first
-npm run build
+  | 용도 | 만료 |
+  | :--- | :--- |
+  | 프로필 · 포트폴리오 배너 | 7일 (Redis 캐시 6일 — 캐시가 URL보다 먼저 만료) |
+  | 일반 첨부 | 60분 |
+  | 계약서 PDF · 결과물 | 15분, 다운로드는 서버가 파일을 대신 받아 전달 |
 
-# Runs the end-to-end tests
-npm run test:e2e
-# Runs the tests only on Chromium
-npm run test:e2e -- --project=chromium
-# Runs the tests of a specific file
-npm run test:e2e -- tests/example.spec.ts
-# Runs the tests in debug mode
-npm run test:e2e -- --debug
-```
+- 파일은 폼 저장 전에 먼저 올라오므로 **임시 → 확정** 단계로 관리하고, 삭제는 **트랜잭션 커밋 이후**에만 실행합니다(`@TransactionalEventListener(AFTER_COMMIT)`). 롤백된 작업이 실제 파일을 지우지 않게 하기 위해서입니다.
+- GCS 삭제가 실패하면 큐에 쌓아 매일 새벽 다시 시도하고, 부모가 없는 파일은 따로 정리합니다.
+- 공용 파일 모듈의 호출 규칙을 문서(파일 서비스 매뉴얼)로 저장소에 함께 두어, 팀원이 같은 방식으로 쓰게 했습니다.
 
-### Lint with [ESLint](https://eslint.org/)
+### 4.4 실시간 채팅 · 알림 (백엔드)
 
-```sh
-npm run lint
-```
+- SockJS + STOMP로 계약방 채팅과 알림을 보냅니다. **WebSocket 연결(CONNECT) 때도 REST와 같은 JWT 검증**을 거칩니다.
+- 로그인 응답에 토큰과 함께 **참여 중인 채팅방 목록**을 내려, 로그인 한 번으로 필요한 구독을 모두 시작합니다.
+- 메시지 목록은 OFFSET 대신 **메시지 ID 커서**로 끊어 읽고, 첨부파일 · 보낸 사람 이름을 JOIN으로 한 번에 가져옵니다.
+- 계약방에 들어가면 그 계약의 안 읽은 알림을 **UPDATE 한 번**으로 읽음 처리합니다.
+
+### 4.5 계약서 PDF (백엔드)
+
+- Thymeleaf 계약서 템플릿에 서명 이미지를 넣어 PDF로 만들고, 한글 폰트(NanumGothic)를 넣어 글자가 깨지지 않게 했습니다.
+- 서버에서 만든 PDF 바이트를 업로드 파일처럼 감싸(`BytesMultipartFile`) **기존 업로드 경로에 그대로** 넣어, 계약서 PDF도 Signed URL · 삭제 재시도를 똑같이 적용받습니다.
+
+### 4.6 이메일 인증 (백엔드)
+
+- 인증 코드(10분)와 인증 완료 표시(30분)를 Redis에 두고, 키를 `signup` · `pwreset` 용도별로 나눠 **가입용 인증으로 비밀번호를 바꿀 수 없게** 했습니다.
+- 코드는 한 번 맞으면 지우고, 완료 표시는 가입 · 재설정이 끝나면 지웁니다.
+
+### 4.7 테스트
+
+- 백엔드 테스트 메서드 **466개**(JUnit 5, Spring Security Test), 프론트엔드 스펙 31개(Vitest)와 Playwright E2E 설정을 두었습니다.
+
+<br>
+
+---
+
+## 5. 기술 스택
+
+### Frontend
+
+| 분류 | 기술 |
+| :--- | :--- |
+| **Language · Framework** | JavaScript, Vue 3.5, Vite 8 |
+| **State · Data** | Pinia 3, TanStack Vue Query 5, Axios |
+| **Routing** | Vue Router 5 |
+| **Realtime** | SockJS, @stomp/stompjs 7.3 |
+| **UI** | FullCalendar 6, vue3-signature |
+| **Test · Lint** | Vitest, Playwright, ESLint, Oxlint, Prettier |
+
+### Backend
+
+| 분류 | 기술 |
+| :--- | :--- |
+| **Language · Framework** | Java 21, Spring Boot 4.0.6, Maven |
+| **Security** | Spring Security, JJWT 0.12.5, BCrypt |
+| **Data Access** | MyBatis 4.0.1 (Mapper XML 27개) |
+| **Realtime** | Spring WebSocket (STOMP) |
+| **Cache** | Spring Cache, Spring Data Redis |
+| **AOP** | Spring AOP (AspectJ) |
+| **PDF · Mail** | Thymeleaf, openhtmltopdf 1.0.10, Spring Mail |
+| **API Docs** | springdoc-openapi 3.0.1 |
+| **Test** | JUnit 5, Spring Security Test, MyBatis Test |
+
+### Database · Storage
+
+| 분류 | 기술 |
+| :--- | :--- |
+| **RDBMS** | MySQL (테이블 34개) |
+| **Cache** | Redis |
+| **File Storage** | Google Cloud Storage (비공개 버킷 · V4 Signed URL) |
+
+### External Services
+
+| 서비스 | 용도 |
+| :--- | :--- |
+| **Gemini** | 일정 문장 분석, 외부 공고 추천 분류 |
+| **서울시 일자리 공공 데이터** | 외부 공고 수집 |
+| **국세청 사업자등록정보 진위확인** | 회사 사업자번호 검증 |
+| **공휴일 API** | 캘린더 공휴일 표시 |
+
+### Collaboration
+
+| 분류 | 도구 |
+| :--- | :--- |
+| **형상 관리** | GitHub (Pull Request 리뷰 · 머지) |
+
+<br>
+
+---
+
+## 6. 시스템 아키텍처
+
+<p align="center">
+  <img src="docs/readme/architecture.png" alt="시스템 아키텍처" width="900">
+</p>
+
+### 구성 요소
+
+| 구성 | 역할 |
+| :--- | :--- |
+| **Lancit Web** | Vue 3 SPA. REST는 Axios + TanStack Query, 채팅 · 알림은 SockJS + STOMP |
+| **Spring Security + JWT** | 무상태 인증. REST 필터와 STOMP 연결에서 같은 토큰 검증 |
+| **AOP 인가 계층** | 계약 · 채팅 당사자, 리소스 주인, 진행 중 계약 탈퇴 차단을 어노테이션으로 처리 |
+| **MyBatis** | 도메인별 Mapper XML, 계약 목록 등은 JOIN 한 번으로 조회 |
+| **Scheduler** | 계약 상태 전환(매일 0시), 파일 삭제 재시도(2시), 고아 파일 정리 · 외부 공고 수집 |
+| **MySQL** | 서비스 데이터 원본 |
+| **Redis** | 이메일 인증 코드, Signed URL · 공휴일 캐시 |
+| **Cloud Storage** | 계약서 · 서명 · 결과물 · 포트폴리오 파일 (비공개) |
+
+<br>
+
+---
+
+## 7. 팀원
+
+| 이름 | 역할 | 담당 |
+| :-: | :-: | :--- |
+| 박지원 | Team Leader · Backend | 아키텍처 · DB 모델링, 인증 · 인가, 계약 · 채팅 · 알림 · 파일, 공통 인프라, 계약 · 채팅 화면 연동 |
+| 윤영은 | Backend · Frontend | 공고 · 지원 · 포트폴리오 · 캘린더 · 외부 공고 · 대시보드, AI 기능 |
